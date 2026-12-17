@@ -32,6 +32,12 @@ struct AppConfig: Sendable, Equatable, Codable {
     var host: String {
         Self.connectableHost(for: bindAddress, tlsEnabled: tlsEnabled)
     }
+    var lanAddress: String? {
+        let hosts = bindAddress.split(separator: ",")
+        guard hosts.count == 2, hosts[0] == "127.0.0.1" else { return nil }
+        return hosts[1].trimmingCharacters(in: .whitespaces)
+    }
+
     var tlsEnabled = false
     var port: Int
     /// Whether the macOS app should start the managed server automatically

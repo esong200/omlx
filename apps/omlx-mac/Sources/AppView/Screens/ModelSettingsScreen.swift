@@ -78,14 +78,7 @@ struct ModelSettingsScreen: View {
                     AccelerationSection(vm: vm, client: services.client)
                     if vm.prefillHelperSupported {
                         PrefillAcceleratorGroup(vm: vm, client: services.client) {
-                            // Pairing lives in the web dashboard's Cluster tab.
-                            let config = services.config
-                            if let url = MenubarController.webAdminURL(
-                                host: config.host, port: config.port, apiKey: config.apiKey,
-                                redirect: "/admin/dashboard?tab=cluster"
-                            ) {
-                                NSWorkspace.shared.open(url)
-                            }
+                            services.requestedSection = .cluster
                         }
                     }
                 }
@@ -1507,13 +1500,13 @@ private struct PrefillAcceleratorGroup: View {
             if !vm.prefillHelperAvailable {
                 FreeRow(isLast: true) {
                     HStack(spacing: 10) {
-                        HintLine(text: String(localized: "settings.acceleration.prefill_helper.needs_cluster",
-                                              defaultValue: "In the web dashboard, turn on Global Settings > Advanced > Enable Distributed Inference on both Macs and restart oMLX, then pair a Mac in the Cluster tab.",
+                        HintLine(text: String(localized: "settings.acceleration.prefill_helper.pair_mac",
+                                              defaultValue: "Enable distributed inference on both Macs, restart oMLX, then pair a Mac in Cluster.",
                                               comment: "Hint when no Mac can be paired for the Prefill Accelerator"))
                         Spacer(minLength: 8)
                         Button(String(localized: "settings.acceleration.prefill_helper.open_cluster",
                                       defaultValue: "Open Cluster Tab",
-                                      comment: "Button opening the web dashboard's Cluster tab"),
+                                      comment: "Button opening Cluster"),
                                action: openCluster)
                             .buttonStyle(.omlx(.normal, size: .small))
                     }

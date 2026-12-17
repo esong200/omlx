@@ -50,9 +50,6 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.didFinish(config, server)
         }
-        vm.onOpenDashboard = { [weak self] in
-            self?.close()
-        }
         vm.onClose = { [weak self] in
             self?.close()
         }
@@ -133,7 +130,6 @@ final class WelcomeViewModel: ObservableObject {
     @Published var startCompleted: Bool = false
 
     var onFinish: ((AppConfig, ServerProcess?) -> Void)?
-    var onOpenDashboard: (() -> Void)?
     var onClose: (() -> Void)?
 
     private weak var services: AppServices?
@@ -380,23 +376,6 @@ final class WelcomeViewModel: ObservableObject {
         return true
     }
 
-    /// Opens the admin dashboard after the setup step has started the server.
-    /// Signs in with the key set in the setup step, like the menubar item.
-    @discardableResult
-    func openWebDashboard() -> Bool {
-        guard let services else { return false }
-        guard let url = MenubarController.webAdminURL(
-            host: services.config.host,
-            port: services.config.port,
-            apiKey: services.config.apiKey
-        ) else {
-            return false
-        }
-        NSWorkspace.shared.open(url)
-        onOpenDashboard?()
-        return true
-    }
-
     private func setupServerApiKey(client: OMLXClient, key: String) async -> Bool {
         // Try setup-api-key (fresh install). When the server already has a
         // key set, the endpoint returns 400 — we swallow that and let
@@ -534,8 +513,8 @@ private struct WelcomeSetupBody: View {
                             comment: "Heading on the Welcome setup page"))
                     .font(.omlxDisplay(24, weight: .semibold))
                     .foregroundStyle(WelcomeStyle.text)
-                Text(String(localized: "welcome.intro",
-                            defaultValue: "Choose where models live, pick a port, and create the API key you'll use from apps and the web dashboard.",
+                Text(String(localized: "welcome.app_intro",
+                            defaultValue: "Choose where models live, pick a port, and create your main API key.",
                             comment: "Intro paragraph at the top of the Welcome wizard's setup body"))
                     .font(.omlxText(DesignTokens.FontSize.body))
                     .foregroundStyle(WelcomeStyle.muted)
@@ -609,8 +588,8 @@ private struct WelcomeSetupBody: View {
                         title: String(localized: "welcome.api_key.label",
                                   defaultValue: "API Key",
                                   comment: "Row label for the primary API key field in Welcome wizard"),
-                        subtitle: String(localized: "welcome.api_key.sub",
-                                         defaultValue: "This key is also your Web Dashboard login password.",
+                        subtitle: String(localized: "welcome.api_key.admin_hint",
+                                         defaultValue: "Keep this key private. Create sub-keys in Security to share access.",
                                          comment: "Sublabel explaining API key usage")
                     ) {
                         HStack(spacing: 0) {
@@ -685,8 +664,8 @@ private struct WelcomeCompleteBody: View {
                             comment: "Heading on the Welcome completion page"))
                     .font(.omlxDisplay(30, weight: .semibold))
                     .foregroundStyle(WelcomeStyle.text)
-                Text(String(localized: "welcome.complete.description",
-                            defaultValue: "oMLX is running locally at http://127.0.0.1:\(vm.portText). Open the web dashboard to download your first model, manage settings, and connect your coding tools.",
+                Text(String(localized: "welcome.complete.app_description",
+                            defaultValue: "oMLX is running locally at http://127.0.0.1:\(vm.portText). Use Models to download your first model, then open Chat.",
                             comment: "Description on the Welcome completion page"))
                     .font(.omlxText(14))
                     .foregroundStyle(WelcomeStyle.muted)
@@ -787,13 +766,13 @@ private struct WelcomeFooter: View {
 
         case .complete:
             WelcomeCTA(
-                title: String(localized: "welcome.button.open_dashboard",
-                              defaultValue: "Open Web Dashboard",
-                              comment: "Footer button that opens the local web dashboard"),
-                systemImage: "arrow.up.right",
+                title: String(localized: "welcome.button.show_dashboard",
+                              defaultValue: "Open Dashboard",
+                              comment: "Footer button that opens Dashboard"),
+                systemImage: AppSection.status.symbol,
                 width: 210
             ) {
-                _ = vm.openWebDashboard()
+                vm.onClose?()
             }
         }
     }

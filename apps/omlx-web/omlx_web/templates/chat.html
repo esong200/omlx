@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{{ t('chat.title') }}{% endblock %}
+{% block title %}{{ t('chat.brand') if shared else t('chat.title') }}{% endblock %}
 
 {% block head %}
 <!-- Markdown rendering -->
@@ -1240,6 +1240,10 @@
         <div class="p-4 border-b border-line flex-shrink-0">
             <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2">
+                    {% if shared %}
+                    <span class="font-semibold">{{ t('chat.brand') }}</span>
+                    <a href="/chat" class="text-sm">{{ t('navbar.logout') }}</a>
+                    {% else %}
                     <a href="/admin/dashboard" title="{{ t('chat.go_to_admin') }}" aria-label="{{ t('chat.go_to_admin') }}">
                         <img x-show="activeTheme === 'light'" src="/admin/static/navbar-logo-light.svg" alt="oMLX"
                             class="w-[30px] h-[30px]">
@@ -1262,6 +1266,7 @@
                                       : window.t('navbar.go_to_github')"></span>
                         </a>
                     </div>
+                    {% endif %}
                 </div>
                 <button @click="sidebarOpen = false"
                     class="p-1 hover:bg-surface-alt rounded-lg transition-colors"
@@ -1436,11 +1441,15 @@
                             class="w-[60px] h-[60px]" x-cloak>
                         <h1 class="text-2xl font-bold">{{ t('chat.welcome_heading') }}</h1>
                     </div>
+                    {% if shared %}
+                    <p class="text-fg-tertiary mb-6">{{ t('chat.select_model') }} · {{ request.url.hostname }}</p>
+                    {% else %}
                     <p class="text-fg-tertiary mb-6 whitespace-pre-line">{{ t('chat.welcome_description') }}</p>
                     <div class="p-4 bg-surface-alt rounded-xl text-sm text-fg-secondary">
                         <i data-lucide="shield-check" class="w-4 h-4 inline mr-1"></i>
                         {{ t('chat.welcome_privacy') }}
                     </div>
+                    {% endif %}
                 </div>
             </div>
 
@@ -2070,7 +2079,7 @@
                     <!-- Composer toolbar -->
                     <div class="composer-toolbar flex items-center gap-1 px-2 pb-2 pt-1">
                         <!-- Attach / tools menu -->
-                        <div class="composer-menu flex-shrink-0" x-data="{ open: false }"
+                        <div x-show="!shared" class="composer-menu flex-shrink-0" x-data="{ open: false }"
                             @click.outside="open = false"
                             @keydown.escape="if (open) { open = false; $event.stopPropagation(); }">
                             <button @click="open = !open" class="composer-icon-btn" :class="{ 'is-open': open }"
@@ -2111,7 +2120,7 @@
                         </div>
 
                         <!-- Web search chip (visible while enabled) -->
-                        <button x-show="chatSettings.webSearchEnabled && !hasAsrSupport()" x-cloak
+                        <button x-show="!shared && chatSettings.webSearchEnabled && !hasAsrSupport()" x-cloak
                             @click="toggleWebSearch()" class="composer-pill composer-pill--active"
                             :title="window.t('chat.web_search_on')">
                             <i data-lucide="globe" class="w-3.5 h-3.5"></i>
@@ -2827,7 +2836,7 @@
     const CHAT_UNTITLED_I18N_KEY = 'chat.untitled_title';
     const MAX_CHAT_HISTORY_SIZE = 100;
     const CHAT_HISTORY_STORAGE_KEY = 'omlx_chat_history';
-    const API_KEY_STORAGE_KEY = 'omlx_chat_api_key';
+    let chatKey = {{ api_key | tojson }};
     const THEME_STORAGE_KEY = 'omlx-chat-theme';
     const ALLOW_SVG_STORAGE_KEY = 'omlx-chat-allow-svg';
     const SYSTEM_PROMPT_STORAGE_KEY = 'omlx_chat_system_prompt';
@@ -2852,6 +2861,7 @@
     function chatApp() {
         return {
             // API Key
+            shared: {{ shared | default(false) | tojson }},
             apiKeySet: false,
             apiKeyInput: '',
 
@@ -4327,26 +4337,21 @@
         this.resetProfileParamsDraft();
         this.$watch('activePromptProfile', () => this.resetProfileParamsDraft());
 
-                const serverApiKey = {{ api_key | tojson }};
-
-        if (serverApiKey) {
-            localStorage.setItem(API_KEY_STORAGE_KEY, serverApiKey);
-        }
-
-        const storedKey = localStorage.getItem(API_KEY_STORAGE_KEY);
-        if (storedKey) {
+        if (chatKey) {
             this.apiKeySet = true;
             await this.loadModels();
             if (this.currentModel) {
                 await this.loadModelCapabilities(this.currentModel);
             }
             this.loadChatHistory();
-            this.fetchMcpTools();
+            if (!this.shared) this.fetchMcpTools();
         }
 
         this.applyTheme();
-        this.checkForUpdate();
-        this.startUpdateCheckTimer();
+        if (!this.shared) {
+            this.checkForUpdate();
+            this.startUpdateCheckTimer();
+        }
 
         this.$nextTick(() => {
             this.setupScrollListener();
@@ -4412,6 +4417,7 @@
             // ===== VLM Detection =====
 
             async fetchModelTypes() {
+        if (this.shared) return;
         try {
             const resp = await fetch('/v1/models/status', {
                 headers: { 'Authorization': `Bearer ${this.getApiKey()}` }
@@ -4503,7 +4509,7 @@
     },
 
     webSearchToolsActive() {
-        return this.chatSettings.webSearchEnabled && this.webSearchReady();
+        return !this.shared && this.chatSettings.webSearchEnabled && this.webSearchReady();
     },
 
     // Route for a built-in web tool, or null when the call should go to
@@ -4711,6 +4717,7 @@
     },
 
             async _pollPrefill(chatId) {
+        if (this.shared) return;
         const stream = this.getStreamSession(chatId, false);
         if (!stream?.isStreaming) return;
         const session = this.getChatSession(chatId, false);
@@ -5134,7 +5141,7 @@
 
     async saveApiKey() {
         if (!this.apiKeyInput.trim()) return;
-        localStorage.setItem(API_KEY_STORAGE_KEY, this.apiKeyInput.trim());
+        chatKey = this.apiKeyInput.trim();
         this.apiKeySet = true;
         this.apiKeyInput = '';
         try {
@@ -5149,7 +5156,7 @@
     },
 
     getApiKey() {
-        return localStorage.getItem(API_KEY_STORAGE_KEY) || '';
+        return chatKey;
     },
 
     combineAbortSignals(signals) {
@@ -5202,19 +5209,20 @@
                 settingsResponse,
             ] = await Promise.all([
                 fetch('/v1/models', { headers: apiHeaders }),
-                fetch('/admin/api/models', { credentials: 'same-origin', headers: apiHeaders }),
-                fetch('/admin/api/cluster/deployments', {
+                !this.shared && fetch('/admin/api/models', { credentials: 'same-origin', headers: apiHeaders }),
+                !this.shared && fetch('/admin/api/cluster/deployments', {
                     credentials: 'same-origin',
                     headers: apiHeaders,
                 }),
-                fetch('/health'),
-                fetch('/admin/api/global-settings', { credentials: 'same-origin' })
+                !this.shared && fetch('/health'),
+                !this.shared && fetch('/admin/api/global-settings', { credentials: 'same-origin' })
             ]);
 
             if (!modelsResponse.ok) {
                 if (modelsResponse.status === 401) {
                     alert(window.t('chat.error.incorrect_api_key'));
-                    localStorage.removeItem(API_KEY_STORAGE_KEY);
+                    chatKey = '';
+                    if (this.shared) location.replace('/chat');
                     this.apiKeySet = false;
                     this.messages = [];
                     this.currentChatId = null;
@@ -5308,6 +5316,7 @@
     },
 
     async fetchAdminModelsList({ force = false } = {}) {
+        if (this.shared) return [];
         if (!force && this._adminModelsList) return this._adminModelsList;
         if (this._adminModelsListPromise) return this._adminModelsListPromise;
         this._adminModelsListPromise = fetch('/admin/api/models', { credentials: 'same-origin' })
@@ -5431,6 +5440,7 @@
 
     // Poll stats during generation (per-stream request_id claims avoid bleed across chats/models)
     async fetchStats() {
+        if (this.shared) return;
         try {
             const resp = await fetch('/admin/api/activity', { credentials: 'same-origin' });
             if (!resp.ok) return;

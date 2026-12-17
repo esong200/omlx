@@ -730,6 +730,16 @@ final class OMLXClient: ObservableObject {
         return try decoder.decode(T.self, from: data)
     }
 
+    func adminCookie(for url: URL) async throws -> HTTPCookie? {
+        guard let apiKey, !apiKey.isEmpty else { return nil }
+        try await login(apiKey: apiKey)
+        let cookies = session.configuration.httpCookieStorage?.cookies(for: url)
+        guard let cookie = cookies?.first(where: { $0.name == "omlx_admin_session" }) else {
+            throw OMLXClientError.unauthenticated
+        }
+        return cookie
+    }
+
     private func login(apiKey: String) async throws {
         struct LoginReq: Encodable { let apiKey: String; let remember: Bool }
         var components = URLComponents()

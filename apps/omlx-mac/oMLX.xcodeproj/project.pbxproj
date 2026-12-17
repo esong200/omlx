@@ -49,6 +49,7 @@
 		F5EA12C3D4E5678900000002 /* SettingsSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5EA12C3D4E5678900000001 /* SettingsSearch.swift */; };
 		6BB000000000000000000004 /* ServerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC000000000000000000004 /* ServerScreen.swift */; };
 		6BB000000000000000000005 /* StatusScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC000000000000000000005 /* StatusScreen.swift */; };
+		6BB00000000000000000FA12 /* LocalPageScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC00000000000000000FA12 /* LocalPageScreen.swift */; };
 		6BB000000000000000000011 /* AppearanceScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC000000000000000000011 /* AppearanceScreen.swift */; };
 		6BB000000000000000000006 /* LogsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC000000000000000000006 /* LogsScreen.swift */; };
 		6BB000000000000000000007 /* ModelsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC000000000000000000007 /* ModelsScreen.swift */; };
@@ -220,6 +221,7 @@
 		F5EA12C3D4E5678900000001 /* SettingsSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSearch.swift; sourceTree = "<group>"; };
 		6CC000000000000000000004 /* ServerScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerScreen.swift; sourceTree = "<group>"; };
 		6CC000000000000000000005 /* StatusScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusScreen.swift; sourceTree = "<group>"; };
+		6CC00000000000000000FA12 /* LocalPageScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPageScreen.swift; sourceTree = "<group>"; };
 		6CC000000000000000000011 /* AppearanceScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceScreen.swift; sourceTree = "<group>"; };
 		6CC000000000000000000006 /* LogsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogsScreen.swift; sourceTree = "<group>"; };
 		6CC000000000000000000007 /* ModelsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelsScreen.swift; sourceTree = "<group>"; };
@@ -547,6 +549,7 @@
 			children = (
 				6CC000000000000000000004 /* ServerScreen.swift */,
 				6CC000000000000000000005 /* StatusScreen.swift */,
+				6CC00000000000000000FA12 /* LocalPageScreen.swift */,
                 ABCDEF012345678901234502 /* UsageHistoryView.swift */,
 				6CC000000000000000000011 /* AppearanceScreen.swift */,
 				6CC000000000000000000006 /* LogsScreen.swift */,
@@ -840,6 +843,7 @@
 				F5EA12C3D4E5678900000002 /* SettingsSearch.swift in Sources */,
 				6BB000000000000000000004 /* ServerScreen.swift in Sources */,
 				6BB000000000000000000005 /* StatusScreen.swift in Sources */,
+				6BB00000000000000000FA12 /* LocalPageScreen.swift in Sources */,
                 ABCDEF012345678901234501 /* UsageHistoryView.swift in Sources */,
 				6BB000000000000000000011 /* AppearanceScreen.swift in Sources */,
 				AAD9D51F2FE2843F00FAEA05 /* DownloadsScreenVM.swift in Sources */,

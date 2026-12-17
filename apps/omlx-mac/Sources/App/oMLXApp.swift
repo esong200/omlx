@@ -3,10 +3,6 @@
 // charge of the menubar + server bootstrap + Welcome wizard.
 //
 // Window lifecycle
-//   • `.defaultLaunchBehavior(.suppressed)` keeps the window from appearing
-//     at launch — we're a menubar-first app and the user opens it via the
-//     status-item's "Admin Panel" command (or the Welcome wizard on first
-//     run, which lives in its own manual NSWindow controller).
 //   • `.handlesExternalEvents(matching: ["main"])` lets AppDelegate trigger
 //     the window the FIRST time by sending `omlxapp://main` to this exact app
 //     bundle when no NSWindow instance has been created yet. Subsequent shows
@@ -51,7 +47,6 @@ struct OMLXApp: App {
         }
         .defaultLaunchBehavior(.suppressed)
         .handlesExternalEvents(matching: ["main"])
-        // Follows AppView's frame: fixed width, height from 600 up.
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .appTermination) {

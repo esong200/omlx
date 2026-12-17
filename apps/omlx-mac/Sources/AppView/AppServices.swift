@@ -15,7 +15,12 @@ import SwiftUI
 @Observable
 final class AppServices: NSObject {
     var config: AppConfig
-    var serverState: ServerProcess.State = .stopped
+    var chatPage: LocalPage?
+    var serverState: ServerProcess.State = .stopped {
+        didSet {
+            if !serverState.isRunningLike { chatPage = nil }
+        }
+    }
     /// PR 8 — when non-nil, the AppView swaps the Models screen for the
     /// per-model ModelSettingsScreen drilled to this id.
     var modelDetailID: String?
@@ -123,6 +128,9 @@ final class AppServices: NSObject {
     }
 
     func updateConfig(_ next: AppConfig) {
+        if config.host != next.host || config.port != next.port || config.apiKey != next.apiKey {
+            chatPage = nil
+        }
         self.config = next
         client.configure(host: next.host, port: next.port, apiKey: next.apiKey)
     }

@@ -13,6 +13,7 @@ import AppKit
 struct ServerScreen: View {
     @Environment(AppServices.self) private var services
     @State private var vm = ServerScreenVM()
+    @State private var lanAddresses: [String] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -41,6 +42,25 @@ struct ServerScreen: View {
                     isLast: true
                 ) {
                     TextInput(text: $vm.portText, mono: true, width: .controlNarrow)
+                }
+            }
+
+            if let address = services.config.lanAddress, !services.config.tlsEnabled {
+                SectionHeader(String(localized: "Local Network"),
+                              subtitle: String(localized: "Chat and API require a key. Share a sub-key from Security only on trusted networks. HTTP is unencrypted."))
+                ListGroup {
+                    if !lanAddresses.contains(address) {
+                        Row(label: String(localized: "Address unavailable"),
+                            sublabel: String(localized: "Choose the current LAN address under Listen Address."),
+                            isLast: true) { Image(systemName: "exclamationmark.triangle") }
+                    } else {
+                        Row(label: AppSection.chat.title) {
+                            CodeChip(value: "http://\(address):\(vm.effectivePort)/chat")
+                        }
+                        Row(label: String(localized: "OpenAI-compatible"), isLast: true) {
+                            CodeChip(value: "http://\(address):\(vm.effectivePort)/v1")
+                        }
+                    }
                 }
             }
 
@@ -250,6 +270,7 @@ struct ServerScreen: View {
             // services.config is already populated by AppDelegate before this
             // view is mounted, so .onChange never fires for the initial value —
             // mirror it explicitly on first appearance.
+            lanAddresses = Self.localAddresses()
             vm.applyConfig(services.config)
             await vm.load(client: services.client)
         }
@@ -261,6 +282,25 @@ struct ServerScreen: View {
             // up the new effective values.
             Task { await vm.load(client: services.client) }
         }
+    }
+
+    private static func localAddresses() -> [String] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let head = list else { return [] }
+        defer { freeifaddrs(head) }
+        var addresses: [String] = []
+        for pointer in sequence(first: head, next: { $0.pointee.ifa_next }) {
+            let entry = pointer.pointee
+            guard entry.ifa_flags & UInt32(IFF_UP) != 0,
+                  String(cString: entry.ifa_name).hasPrefix("en"),
+                  let address = entry.ifa_addr, address.pointee.sa_family == AF_INET else { continue }
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &buffer,
+                           socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 {
+                addresses.append(String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+            }
+        }
+        return addresses.sorted()
     }
 
     private var hostOptions: [(String, String)] {
@@ -278,6 +318,9 @@ struct ServerScreen: View {
                                   defaultValue: "localhost",
                                   comment: "Listen-address popup option for localhost")),
         ]
+        if !services.config.tlsEnabled {
+            options.insert(contentsOf: lanAddresses.map { ("127.0.0.1,\($0)", "LAN · \($0)") }, at: 1)
+        }
         if !options.contains(where: { $0.0 == vm.host }) { options.append((vm.host, vm.host)) }
         return options
     }
@@ -413,6 +456,12 @@ struct ServerHeroCard: View {
         switch services.serverState {
         case .running, .unresponsive:
             HStack(spacing: 6) {
+                if vm == nil {
+                    Button(AppSection.fullDashboard.title) {
+                        services.requestedSection = .fullDashboard
+                    }
+                    .buttonStyle(.omlx(.normal))
+                }
                 Button {
                     // Pick up any pending edits in Listen Address / Port that
                     // weren't committed via Enter/blur, so this button is a
@@ -487,6 +536,9 @@ struct ServerHeroCard: View {
         let port = services.config.port
         switch services.serverState {
         case .running, .unresponsive:
+            if !services.config.tlsEnabled, let lan = services.config.lanAddress {
+                return String(localized: "This Mac \(host):\(String(port)) · LAN \(lan):\(String(port))")
+            }
             return String(localized: "server.hero.subtitle.listening",
                           defaultValue: "Listening on \(host):\(String(port))",
                           comment: "Hero subtitle while server is running; placeholders are host and port (port is plain integer, no grouping)")

@@ -245,6 +245,7 @@ def serve_command(args):
 
     from ._version import __version__
     from . import process_title
+    from .api.lan import is_lan_share
     from .integrations.base import bracket_host
     from .settings import (
         GRACEFUL_SHUTDOWN_TIMEOUT_S,
@@ -431,6 +432,7 @@ def serve_command(args):
             port=port,
             log_level=uvicorn_level,
             access_log=show_access_log,
+            proxy_headers=not is_lan_share(settings.server.host),
             timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             **options,
         )

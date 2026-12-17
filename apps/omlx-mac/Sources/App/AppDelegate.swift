@@ -18,8 +18,6 @@
 //                                         • spawn ServerProcess
 //                                         • create MenubarController
 //                                         • install POSIX SignalHandlers
-//                                         • flip to .accessory next tick
-//                                           (Dock icon hides; menubar stays)
 //   applicationWillTerminate        → server.reapSync(timeout: 8)
 //
 // Dock-icon toggle
@@ -144,8 +142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     nonisolated func applicationWillFinishLaunching(_ notification: Notification) {
-        // Regular policy until the status item registers; we flip to Accessory
-        // after creating the menubar (next runloop tick).
         DispatchQueue.main.async {
             NSApp.setActivationPolicy(.regular)
         }
@@ -153,8 +149,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installWindowObservers()
-        // Seed without applying: launch flow (accessory flip / welcome)
-        // owns the initial policy; only later real flips act.
         lastAppliedDockIconPref = dockIconAlwaysVisible
         NotificationCenter.default.addObserver(
             self,
@@ -190,7 +184,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // second) and stamps `config.source` so future saves route to
             // the same file. No re-write needed here.
             bootstrapServer(config: config)
-            scheduleAccessoryPolicyFlip()
+            if !isRunningUnitTests {
+                DispatchQueue.main.async { [weak self] in self?.presentAppView() }
+            }
         } else {
             // First run: show the wizard only. Do not create the menubar or
             // persist settings until the user clicks Start Server.
@@ -293,10 +289,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.services.requestedSection = .models
                 self.presentAppView()
             },
-            openAppView: { [weak self] in self?.presentAppView() },
-            openAppearanceSettings: { [weak self] in
+            openSection: { [weak self] section in
                 guard let self else { return }
-                self.services.requestedSection = .appearance
+                self.services.requestedSection = section
                 self.presentAppView()
             }
         )
@@ -367,17 +362,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // recovery affordance without needing to dig through logs.
             self.menubar = makeMenubar(server: nil, config: config, lastError: error)
             NSLog("oMLX: server bootstrap failed — \(error)")
-        }
-    }
-
-    private func scheduleAccessoryPolicyFlip() {
-        // Defer the policy flip so the status item has time to register
-        // with WindowServer before we hide the Dock icon (mirrors
-        // switchToAccessoryPolicy_ in app.py:324-327).
-        DispatchQueue.main.async { [weak self] in
-            guard self?.dockIconAlwaysVisible != true else { return }
-            NSApp.setActivationPolicy(.accessory)
-            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -502,11 +486,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // The wizard spawned the server itself. Rebuild the menubar with the
-        // running server state and switch to menubar-only mode.
+        // running server state.
         if let server, menubar != nil {
             self.menubar = makeMenubar(server: server, config: services.config)
         }
-        scheduleAccessoryPolicyFlip()
+        presentAppView()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

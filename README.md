@@ -104,7 +104,16 @@ Requires macOS 15.0+ (Sequoia), Python 3.11–3.13, and Apple Silicon (M1/M2/M3/
 
 ### macOS App
 
-Launch oMLX from your Applications folder. The Welcome screen guides you through three steps - model directory, server start, and first model download. That's it. To connect OpenClaw, OpenCode, Codex, Hermes Agent, Copilot, or DeepSeek Harness, see [Integrations](#integrations).
+Build this fork with [make app](#macos-app-2) and open `apps/omlx-mac/build/Stage/oMLX.app`. The native Dashboard opens at launch. **Full Dashboard** opens all of the web controls inside the same window. **Chat** stays active when you switch to Models, Logs, or another section.
+
+#### Share chat and inference over a trusted LAN
+
+1. In **Security**, set a main key and use **Sub Keys → New** to create a separate key for each person.
+2. In **Server → Listen Address**, select the LAN entry for your Wi-Fi or Ethernet address. Copy the chat and API URLs from **Local Network**. If your Mac changes addresses, select its new address here.
+3. Other devices on the same IPv4 subnet can open `/chat` and enter their sub-key, or use `/v1` with the key in a Bearer header. Use a trusted network because these HTTP connections are unencrypted.
+4. Revoke a key in **Security** or select **Local only** to stop sharing.
+
+The LAN preset binds to loopback first, followed by the chosen interface address. Secondary listeners in this configuration require keys even if keyless inference is enabled locally. They serve the chat sign-in, static assets, and inference endpoints. Admin controls, logs, and tool execution endpoints stay on loopback. Wildcard listen addresses use the upstream access rules.
 
 <p align="center">
   <img src="docs/images/Screenshot 2026-02-10 at 00.36.32.png" alt="oMLX Welcome Screen" width="360">

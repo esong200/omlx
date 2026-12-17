@@ -7,11 +7,6 @@
 //   • Stop Server     (RUNNING / STARTING / STOPPING / UNRESPONSIVE)
 //   • Start Server    (STOPPED / IDLE / FAILED)
 //   • Serving Stats     (Session + All-Time submenu)
-//   • Open Web Dashboard (enabled when running — opens the web admin
-//                        dashboard in the browser via /admin/auto-login)
-//   • Chat with oMLX    (enabled when running — opens /admin/chat in browser)
-//   • Settings…         (Cmd-, — opens the SwiftUI AppView window via the
-//                        openAppView callback; available even when stopped)
 //   • About oMLX
 //   • Quit oMLX       (Cmd-Q)
 //
@@ -40,8 +35,7 @@ final class MenubarController: NSObject {
     private let bootstrapError: Error?
     private let client: OMLXClient?
     private let openModelSettings: (String) -> Void
-    private let openAppView: () -> Void
-    private let openAppearanceSettings: () -> Void
+    private let openSection: (AppSection) -> Void
 
     private var statusItem: NSStatusItem
     private let menu = NSMenu()
@@ -92,7 +86,7 @@ final class MenubarController: NSObject {
     private var gpuPanelHost: NSHostingView<AnyView>?
     private var memoryPanelHost: NSHostingView<AnyView>?
     private var adminPanelItem: NSMenuItem!
-    private var webAdminItem: NSMenuItem!
+    private var dashboardItem: NSMenuItem!
     private var chatItem: NSMenuItem!
     private var updateItem: NSMenuItem!
 
@@ -108,8 +102,7 @@ final class MenubarController: NSObject {
         lastError: Error? = nil,
         client: OMLXClient? = nil,
         openModelSettings: @escaping (String) -> Void = { _ in },
-        openAppView: @escaping () -> Void = {},
-        openAppearanceSettings: @escaping () -> Void = {}
+        openSection: @escaping (AppSection) -> Void
     ) {
         self.server = server
         self.config = config
@@ -117,8 +110,7 @@ final class MenubarController: NSObject {
         self.bootstrapError = lastError
         self.client = client
         self.openModelSettings = openModelSettings
-        self.openAppView = openAppView
-        self.openAppearanceSettings = openAppearanceSettings
+        self.openSection = openSection
 
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
@@ -152,17 +144,17 @@ final class MenubarController: NSObject {
         statusItem.button?.toolTip = "oMLX"
         // This menu is state-driven by refreshMenuState(). If AppKit's
         // automatic target/action enabling stays on, stopped-server items
-        // such as Web Dashboard and Chat can be re-enabled while opening.
+        // such as Dashboard and Chat can be re-enabled while opening.
         menu.autoenablesItems = false
         menu.delegate = self
 
         metricItemsController = MenubarMetricItemsController(
             store: metricsStore,
             openAppearanceSettings: { [weak self] in
-                self?.openAppearanceSettings()
+                self?.openSection(.appearance)
             },
             openDashboard: { [weak self] in
-                self?.openWebAdmin()
+                self?.openDashboard()
             }
         )
         systemItemsController = SystemMenubarItemsController()
@@ -309,16 +301,13 @@ final class MenubarController: NSObject {
 
         menu.addItem(.separator())
 
-        webAdminItem = item(String(localized: "menubar.item.web_dashboard",
-                                   defaultValue: "Open Web Dashboard",
-                                   comment: "Menubar item that opens the browser-based web admin dashboard with auto-login"),
-                            action: #selector(openWebAdmin),
-                            symbol: "globe")
-        menu.addItem(webAdminItem)
+        dashboardItem = item(AppSection.status.title, action: #selector(openDashboard),
+                            symbol: AppSection.status.symbol)
+        menu.addItem(dashboardItem)
 
         chatItem = item(String(localized: "menubar.item.chat",
                                defaultValue: "Chat with oMLX",
-                               comment: "Menubar item that opens the browser-based chat dashboard"),
+                               comment: "Menubar item that opens the Chat screen"),
                         action: #selector(openChat),
                         symbol: "message")
         menu.addItem(chatItem)
@@ -413,11 +402,9 @@ final class MenubarController: NSObject {
         modelsParentItem.isEnabled = isRunning
 
         // Native Settings is the recovery surface for stopped/failed servers.
-        // Web Dashboard / Chat open browser URLs against the live port, so
-        // they stay gated on a healthy running server.
         let availability = MenubarController.menuAvailability(for: state)
         adminPanelItem.isEnabled = availability.settings
-        webAdminItem.isEnabled = availability.webDashboard
+        dashboardItem.isEnabled = availability.dashboard
         chatItem.isEnabled = availability.chat
 
         refreshUpdateMenuItem()
@@ -1024,33 +1011,22 @@ final class MenubarController: NSObject {
         case .alertFirstButtonReturn:
             MenubarController.openLogFile(logURL)
         case .alertSecondButtonReturn:
-            openAppView()
+            openSection(.server)
         default:
             break
         }
     }
 
     @objc private func openAdminPanel() {
-        // AppDelegate owns the SwiftUI Window scene; we just ask it to
-        // present. This avoids the Settings-scene + .accessory bug where
-        // `showSettingsWindow:` silently no-ops when no window is up.
-        openAppView()
+        openSection(.server)
     }
 
-    @objc private func openWebAdmin() {
-        guard serverIsRunning else { return }
-        let host = MenubarController.displayHost(server: server, fallback: config.host)
-        let port = MenubarController.displayPort(server: server, fallback: config.port)
-        guard let url = MenubarController.webAdminURL(host: host, port: port, apiKey: config.apiKey) else { return }
-        NSWorkspace.shared.open(url)
+    @objc private func openDashboard() {
+        openSection(.status)
     }
 
     @objc private func openChat() {
-        guard serverIsRunning else { return }
-        let host = MenubarController.displayHost(server: server, fallback: config.host)
-        let port = MenubarController.displayPort(server: server, fallback: config.port)
-        guard let url = AppConfig.httpURL(host: host, port: port, path: "/admin/chat") else { return }
-        NSWorkspace.shared.open(url)
+        openSection(.chat)
     }
 
     @objc private func installUpdate() {
@@ -1380,21 +1356,21 @@ final class MenubarController: NSObject {
 extension MenubarController {
     struct MenuAvailability: Equatable {
         let settings: Bool
-        let webDashboard: Bool
+        let dashboard: Bool
         let chat: Bool
     }
 
     static func menuAvailability(for state: ServerProcess.State) -> MenuAvailability {
-        let browserItemsEnabled: Bool
+        let liveItemsEnabled: Bool
         if case .running = state {
-            browserItemsEnabled = true
+            liveItemsEnabled = true
         } else {
-            browserItemsEnabled = false
+            liveItemsEnabled = false
         }
         return MenuAvailability(
             settings: true,
-            webDashboard: browserItemsEnabled,
-            chat: browserItemsEnabled
+            dashboard: liveItemsEnabled,
+            chat: liveItemsEnabled
         )
     }
 
@@ -1416,43 +1392,6 @@ extension MenubarController {
     /// Companion to `displayPort(server:fallback:)` — same rationale.
     static func displayHost(server: ServerProcess?, fallback: String) -> String {
         server?.host ?? fallback
-    }
-
-    /// Builds the browser URL for the web admin dashboard. Uses the
-    /// `/admin/auto-login` endpoint so the dashboard opens without the
-    /// manual login form: the server validates the main API key, sets the
-    /// session cookie, then redirects to `redirect`. A missing/stale key
-    /// makes the endpoint redirect to the login page instead — a graceful
-    /// fallback, so we still emit the URL.
-    ///
-    /// `URLComponents.queryItems` percent-encodes the key, so a key
-    /// containing `&`, `=`, `/`, spaces etc. is transmitted intact. The one
-    /// exception is `+`: URLComponents leaves it unescaped and servers
-    /// decode `+` as a space (form-urlencoded semantics), which would
-    /// corrupt a key containing `+`. We escape it explicitly below.
-    ///
-    /// Internal (not private) so `MenubarControllerPortTests` can exercise
-    /// it without a live `NSStatusBar`.
-    static func webAdminURL(
-        host: String, port: Int, apiKey: String?, redirect: String = "/admin/dashboard"
-    ) -> URL? {
-        guard let baseURL = AppConfig.httpURL(
-            host: AppConfig.connectableHost(for: host),
-            port: port
-        ),
-              var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        else {
-            return nil
-        }
-        comps.path = "/admin/auto-login"
-        var items = [URLQueryItem(name: "redirect", value: redirect)]
-        if let key = apiKey, !key.isEmpty {
-            items.append(URLQueryItem(name: "key", value: key))
-        }
-        comps.queryItems = items
-        comps.percentEncodedQuery = comps.percentEncodedQuery?
-            .replacingOccurrences(of: "+", with: "%2B")
-        return comps.url
     }
 
     static func shouldShowGenericFailureAlert(message: String) -> Bool {

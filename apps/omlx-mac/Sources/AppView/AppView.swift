@@ -50,7 +50,8 @@ struct AppView: View {
                 section: section,
                 detailTitle: detailTitle,
                 detailSubtitle: detailSubtitle,
-                ownsScrollView: section == .models && services.modelDetailID != nil
+                ownsScrollView: section == .chat || section == .cluster || section == .fullDashboard ||
+                    (section == .models && services.modelDetailID != nil)
             ) {
                 screen(for: section)
             }
@@ -72,10 +73,7 @@ struct AppView: View {
             highlightedSettingID = nil
         }
         .navigationSplitViewStyle(.balanced)
-        // Fixed width, like System Settings: the sidebar plus the 720 pt
-        // content column. A wider window would only add empty margins.
-        .frame(width: 920)
-        .frame(minHeight: 600, idealHeight: 600)
+        .frame(minWidth: 920, idealWidth: 1100, minHeight: 600, idealHeight: 740)
         // The theme resolves this through the dynamic macOS window color so
         // the shell tracks System Settings instead of a fixed canvas color.
         .background(theme.windowBg)
@@ -183,6 +181,9 @@ struct AppView: View {
         case .performance:  PerformanceScreen()
         case .askAI:        AskAIScreen()
         case .status:       StatusScreen()
+        case .chat:         LocalPageScreen(destination: .chat)
+        case .fullDashboard: LocalPageScreen(destination: .dashboard)
+        case .cluster:      LocalPageScreen(destination: .cluster)
         case .logs:         LogsScreen()
         case .models:
             if let id = services.modelDetailID {
@@ -537,10 +538,13 @@ private struct SettingsSidebar: View {
         List(selection: $selection) {
             Section {
                 SidebarRow(section: .status)
+                if selection == .fullDashboard { SidebarRow(section: .fullDashboard) }
+                SidebarRow(section: .chat)
                 SidebarRow(section: .server)
                 SidebarRow(section: .network)
                 SidebarRow(section: .performance)
                 SidebarRow(section: .logs)
+                if selection == .cluster { SidebarRow(section: .cluster) }
             } header: {
                 Text(String(localized: "sidebar.group.server",
                             defaultValue: "Server",

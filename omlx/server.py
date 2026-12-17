@@ -112,6 +112,7 @@ from .api.embedding_utils import (
     truncate_embedding,
 )
 from .api.grammar import compile_qwen4_grammar, with_tool_call_alternative
+from .api.lan import LANAccess, is_lan_share
 from .api.markitdown import (
     MARKITDOWN_MODEL_ID,
     MarkItDownRequestError,
@@ -449,7 +450,7 @@ async def verify_inference_api_key(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> bool:
     """Allow the manual inference opt-in without changing management auth."""
-    if allows_unauthenticated_inference():
+    if allows_unauthenticated_inference() and not request.scope.get("omlx.lan"):
         return True
     return await verify_api_key(request, credentials)
 
@@ -910,6 +911,25 @@ else:
     )
     # Before admin_router so the page routes keep their original order.
     app.include_router(_web_ui.router)
+
+    @app.api_route("/chat", methods=["GET", "POST"], include_in_schema=False)
+    async def shared_chat(request: FastAPIRequest):
+        if request.method == "GET":
+            return _web_ui.shared_chat_page(request)
+        async with request.form(max_files=0, max_fields=1) as form:
+            key = form.get("key")
+        if not isinstance(key, str) or not key or not _server_state.api_key:
+            return _web_ui.shared_chat_page(request, rejected=True)
+        try:
+            await verify_api_key(
+                request, HTTPAuthorizationCredentials(scheme="Bearer", credentials=key)
+            )
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+            return _web_ui.shared_chat_page(request, rejected=True)
+        return _web_ui.shared_chat_page(request, key=key)
+
 app.include_router(admin_router)
 
 _cluster_routes_registered = False
@@ -1334,6 +1354,7 @@ class DebugRequestLoggingMiddleware:
             scope["type"] != "http"
             or not logger.isEnabledFor(5)
             or scope.get("method") != "POST"
+            or scope["path"] == "/chat"
             or scope["path"].startswith(
                 ("/admin/", scope.get("root_path", "") + "/admin/")
             )
@@ -2678,6 +2699,8 @@ def init_server(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    if is_lan_share(_server_state.bind_host or ""):
+        app.add_middleware(LANAccess)
     logger.info(f"CORS origins: {cors_origins}")
 
     # Initialize model settings manager

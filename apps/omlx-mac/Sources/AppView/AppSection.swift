@@ -9,7 +9,7 @@
 import SwiftUI
 
 enum AppSection: String, Hashable, CaseIterable, Identifiable, Sendable {
-    case server, status, appearance, network, performance, askAI, logs
+    case server, status, chat, fullDashboard, cluster, appearance, network, performance, askAI, logs
     case models, downloads, integrations, quantization
     case throughputBench, accuracyBench, contextBench
     case security, about
@@ -35,9 +35,13 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable, Sendable {
                           defaultValue: "Ask AI",
                           comment: "Sidebar row label / navigation title for the Ask AI section")
         case .status:
-            return String(localized: "sidebar.status",
-                          defaultValue: "Status",
-                          comment: "Sidebar row label / navigation title for the Status section")
+            return String(localized: "menubar.metric.dashboard", defaultValue: "Dashboard")
+        case .chat:
+            return String(localized: "sidebar.chat", defaultValue: "Chat")
+        case .fullDashboard:
+            return String(localized: "sidebar.full_dashboard", defaultValue: "Full Dashboard")
+        case .cluster:
+            return String(localized: "sidebar.cluster", defaultValue: "Cluster")
         case .appearance:
             return String(localized: "sidebar.appearance",
                           defaultValue: "Appearance",
@@ -91,6 +95,9 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .network:         return "network"
         case .performance:     return "bolt.fill"
         case .askAI:           return "text.bubble"
+        case .chat:            return "bubble.left.and.bubble.right"
+        case .fullDashboard:   return "rectangle.grid.2x2"
+        case .cluster:         return "macpro.gen3.server"
         case .status:          return "gauge.with.dots.needle.50percent"
         case .appearance:      return "paintbrush"
         case .logs:            return "scroll"

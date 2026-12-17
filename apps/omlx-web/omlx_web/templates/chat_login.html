@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ t('chat.brand') }}{% endblock %}
+{% block content %}
+<main class="min-h-screen flex items-center justify-center px-4 bg-neutral-50">
+    <form method="post" action="/chat" class="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white p-8 shadow-sm">
+        <img src="/admin/static/navbar-logo-light.svg" alt="oMLX" class="w-10 h-10 mb-4">
+        <h1 class="text-xl font-bold mb-2">{{ t('chat.brand') }}</h1>
+        <label for="key" class="text-sm text-neutral-600">{{ t('chat.api_key_prompt') }}</label>
+        <input type="password" required autofocus autocomplete="off" name="key" id="key"
+            placeholder="{{ t('chat.api_key_placeholder') }}"
+            class="w-full px-4 py-3 border border-neutral-200 rounded-xl mt-4 mb-4">
+        {% if rejected %}
+        <p role="alert" class="text-sm text-red-600 mb-4">{{ t('chat.error.incorrect_api_key') }}</p>
+        {% endif %}
+        <button type="submit" class="w-full bg-neutral-900 text-white py-3 rounded-xl font-medium">
+            {{ t('chat.api_key_continue') }}
+        </button>
+    </form>
+</main>
+{% endblock %}

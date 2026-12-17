@@ -2,6 +2,7 @@
 """Tests for API key authentication."""
 
 import json
+from ipaddress import ip_network
 from types import SimpleNamespace
 
 import pytest
@@ -640,6 +641,48 @@ class TestUnauthenticatedInference:
         monkeypatch.setattr(server._server_state, "bind_host", "0.0.0.0")
         monkeypatch.setattr(auth, "_get_global_settings", lambda: settings)
         return server, settings
+
+    def test_lan_listener_serves_only_keyed_chat_and_inference(
+        self, configured_server, monkeypatch
+    ):
+        server, settings = configured_server
+        settings.auth.sub_keys = [SubKeyEntry(key="guest-key", name="guest")]
+        host = "192.168.1.3"
+        monkeypatch.setattr(server._server_state, "bind_host", "127.0.0.1," + host)
+        app = server.LANAccess(server.app)
+        app.networks = {host: ip_network("192.168.1.0/24")}
+        client = TestClient(
+            app, base_url=f"http://{host}:8000", client=("192.168.1.4", 4021)
+        )
+        prompt = client.get("/chat")
+        assert prompt.status_code == 200
+        assert 'type="password"' in prompt.text
+        assert "management-key" not in prompt.text
+        assert client.post("/chat", data={"key": "wrong"}).status_code == 401
+        page = client.post("/chat", data={"key": "guest-key"})
+        assert page.status_code == 200
+        assert page.headers["cache-control"] == "no-store"
+        assert "set-cookie" not in page.headers
+        assert "management-key" not in page.text
+        assert 'let chatKey = "guest-key";' in page.text
+        assert 'href="/admin/dashboard"' not in page.text
+        assert client.get("/v1/models").status_code == 401
+        assert client.post("/v1/chat/completions", json={}).status_code == 401
+        headers = {"Authorization": "Bearer guest-key"}
+        assert client.post("/v1/chat/completions", headers=headers, json={}).status_code == 422
+        settings.auth.sub_keys.clear()
+        assert client.post("/v1/chat/completions", headers=headers, json={}).status_code == 401
+        headers = {"Host": "localhost", "Authorization": "Bearer management-key"}
+        for path in ("/admin", "/admin/chat", "/admin/api/logs", "/admin/api/global-settings",
+                     "/api/status", "/v1/mcp/tools", "/metrics"):
+            assert client.get(path, headers=headers).status_code == 403
+        outside = TestClient(
+            app, base_url=f"http://{host}:8000", client=("192.168.2.1", 4021)
+        )
+        assert outside.get("/chat", headers={"X-Forwarded-For": host}).status_code == 403
+        local = TestClient(app, base_url="http://127.0.0.1:8000")
+        assert local.get("/admin").status_code == 200
+
 
     @pytest.mark.parametrize(
         "path",
