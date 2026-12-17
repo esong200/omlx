@@ -664,7 +664,7 @@ class TestUnauthenticatedInference:
         assert page.headers["cache-control"] == "no-store"
         assert "set-cookie" not in page.headers
         assert "management-key" not in page.text
-        assert 'let chatKey = "guest-key";' in page.text
+        assert 'const serverApiKey = "guest-key";' in page.text
         assert 'href="/admin/dashboard"' not in page.text
         assert client.get("/v1/models").status_code == 401
         assert client.post("/v1/chat/completions", json={}).status_code == 401

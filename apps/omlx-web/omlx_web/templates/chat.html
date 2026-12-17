@@ -2836,7 +2836,6 @@
     const CHAT_UNTITLED_I18N_KEY = 'chat.untitled_title';
     const MAX_CHAT_HISTORY_SIZE = 100;
     const CHAT_HISTORY_STORAGE_KEY = 'omlx_chat_history';
-    let chatKey = {{ api_key | tojson }};
     const THEME_STORAGE_KEY = 'omlx-chat-theme';
     const ALLOW_SVG_STORAGE_KEY = 'omlx-chat-allow-svg';
     const SYSTEM_PROMPT_STORAGE_KEY = 'omlx_chat_system_prompt';
@@ -2859,6 +2858,8 @@
     }
 
     function chatApp() {
+        const serverApiKey = {{ api_key | tojson }};
+        let chatKey = serverApiKey;
         return {
             // API Key
             shared: {{ shared | default(false) | tojson }},
