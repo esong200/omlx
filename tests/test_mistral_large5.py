@@ -366,6 +366,56 @@ def test_fused_metal_kernels_match_references() -> None:
     assert mx.allclose(got_act.astype(mx.float32), exp_act.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
 
 
+def test_folded_residual_coefficients_match_unconverted_weights() -> None:
+    mx.random.seed(41)
+    x = mx.random.normal((1, 3, 3, 128))
+    update = mx.random.normal((1, 3, 128))
+    w = mx.random.normal((128,))
+    r = mx.array([-1.0, 0.0, 2.0])
+    eps = 1e-5
+    read = mx.sigmoid(r)
+    write = 2 * read
+    retain = 1 - 0.1 * mx.sigmoid(-r)
+    expected = wide_read_rms_norm(x, r, w, eps)
+    single = wide_read_rms_norm(x, read, w, eps, folded=True)
+    left, right = wide_read2_rms_norm(
+        x, read, w, mx.sigmoid(-r), w, eps, folded=True
+    )
+    assert mx.allclose(single, expected, atol=1e-5).item()
+    assert mx.allclose(left, expected, atol=1e-5).item()
+    assert mx.allclose(right, wide_read_rms_norm(x, -r, w, eps), atol=1e-5).item()
+    got = wide_write(x, update, write, retain, 0.0, folded=True)
+    assert mx.allclose(got, wide_write(x, update, r, r, 0.1), atol=1e-5).item()
+
+
+def test_sparse_decode_excludes_padding_when_topk_exceeds_valid_keys() -> None:
+    attn = mistral5_sparse_mqa.MistralSparseMQAAttention(
+        _tiny_config().text_config, has_indexer=False
+    )
+    query = mx.zeros((1, 4, 1, 32))
+    keys = mx.zeros((1, 1, 3, 32))
+    values = mx.arange(3, dtype=mx.float32).reshape(1, 1, 3, 1) * mx.ones_like(keys)
+    indices = mx.array([[[2, 1]]])
+    mask = mx.array([[[[False, False, True]]]])
+    output = attn._sparse_mqa(query, keys, values, indices, mask)
+    assert mx.array_equal(output, mx.full(query.shape, 2.0)).item()
+
+
+def test_image_features_reach_mistral_decoder() -> None:
+    mx.random.seed(52)
+    cfg = _tiny_config(with_vision=True)
+    model = Model(cfg)
+    ids = mx.array([[1, *([cfg.image_token_index] * 4), 2]])
+    pixels = mx.random.normal((1, 3, 56, 56))
+    sizes = mx.array([[56, 56]])
+    out = model(ids, pixel_values=pixels, image_sizes=sizes).logits
+    text_only = model(ids).logits
+    assert out.shape == (1, 6, 128)
+    assert mx.all(mx.isfinite(out)).item()
+    assert mx.allclose(out[:, 0], text_only[:, 0], atol=1e-5).item()
+    assert not mx.allclose(out[:, -1], text_only[:, -1]).item()
+
+
 def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:
     cfg = _tiny_config(with_vision=False)
     model = Model(cfg)

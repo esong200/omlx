@@ -54,6 +54,9 @@ class MistralLarge5Indexer(nn.Module):
         self.weights_proj = nn.Linear(hidden_size, n_heads, bias=False)
         self.k_norm = nn.LayerNorm(head_dim, eps=norm_eps)
 
+    def _cache_values(self, keys: mx.array) -> mx.array:
+        return keys[..., :0]
+
     def _score_chunk(
         self,
         q_chunk: mx.array,
@@ -124,21 +127,19 @@ class MistralLarge5Indexer(nn.Module):
         cache: Any | None = None,
     ) -> mx.array | None:
         batch, q_len, _ = x.shape
-        q = self.wq_b(self.q_input_norm(x)).reshape(
-            batch, q_len, self.n_heads, self.head_dim
-        )
         k = self.k_norm(self.wk(x)).reshape(batch, 1, q_len, self.head_dim)
-        weights = self.weights_proj(x).astype(mx.float32) * self.weights_scale
 
         if cache is not None:
-            k, _ = cache.update_and_fetch(
-                k, mx.zeros((batch, 1, q_len, 0), dtype=k.dtype)
-            )
+            k, _ = cache.update_and_fetch(k, self._cache_values(k))
 
         kv_len = k.shape[2]
         if self.index_topk >= kv_len:
             return None
 
+        q = self.wq_b(self.q_input_norm(x)).reshape(
+            batch, q_len, self.n_heads, self.head_dim
+        )
+        weights = self.weights_proj(x).astype(mx.float32) * self.weights_scale
         offset = kv_len - q_len
         step = max_rows_per_call(kv_len)
         picks: list[mx.array] = []
@@ -162,7 +163,79 @@ class MistralLarge5Indexer(nn.Module):
         return picks[0] if len(picks) == 1 else mx.concatenate(picks, axis=1)
 
 
-class MistralSparseMQAAttention(nn.Module):
+class SparseMQAAttention(nn.Module):
+    """Gather selected keys and values for both NemoChonk checkpoint layouts."""
+
+    scale: float
+
+    def _sparse_mqa(
+        self,
+        queries: mx.array,
+        keys: mx.array,
+        values: mx.array,
+        topk_idx: mx.array,
+        mask: Any | None,
+    ) -> mx.array:
+        """Exact top-k sparse MQA attention over selected key/value rows."""
+        batch, _, q_len, _ = queries.shape
+        kv_len = keys.shape[2]
+
+        if q_len == 1:
+            idx_1 = topk_idx[:, 0, :]
+            k_sel = mx.take_along_axis(keys.squeeze(1), idx_1[:, :, None], axis=1)[
+                :, None, :, :
+            ]
+            v_sel = mx.take_along_axis(values.squeeze(1), idx_1[:, :, None], axis=1)[
+                :, None, :, :
+            ]
+            # Top-k can still contain padding when the valid prefix is shorter than k.
+            sel_mask = None
+            if isinstance(mask, mx.array):
+                sel_mask = mx.take_along_axis(mask, idx_1[:, None, None, :], axis=-1)
+            return mx.fast.scaled_dot_product_attention(
+                queries, k_sel, v_sel, scale=self.scale, mask=sel_mask
+            )
+
+        offset = kv_len - q_len
+        q_pos = mx.arange(offset, kv_len, dtype=mx.int32)[None, :, None]
+        valid = topk_idx <= q_pos
+        outs: list[mx.array] = []
+        k_flat = keys.squeeze(1)
+        v_flat = values.squeeze(1)
+        neg_inf = mx.array(-float("inf"), dtype=mx.float32)
+        b_idx = (
+            mx.arange(batch, dtype=mx.int32)[:, None, None] if batch > 1 else None
+        )
+        for start in range(0, q_len, _SPARSE_MQA_MICRO_CHUNK):
+            end = min(start + _SPARSE_MQA_MICRO_CHUNK, q_len)
+            # q_c: [B, lc, H, D] -> [B, lc, 16, 256] (NAX 16x16 aligned)
+            q_c = queries[:, :, start:end, :].transpose(0, 2, 1, 3)
+            idx_c = topk_idx[:, start:end, :]
+            val_c = valid[:, start:end, :]
+            if b_idx is None:
+                k_sel = k_flat[0][idx_c]
+                v_sel = v_flat[0][idx_c]
+            else:
+                k_sel = k_flat[b_idx, idx_c]
+                v_sel = v_flat[b_idx, idx_c]
+
+            scores = (
+                mx.matmul(q_c, k_sel.swapaxes(-1, -2)).astype(mx.float32) * self.scale
+            )
+            if isinstance(mask, mx.array) and mask.ndim == 4:
+                m_sel = mx.take_along_axis(mask[:, 0, start:end, :], idx_c, axis=-1)
+                if mask.dtype == mx.bool_:
+                    val_c = val_c & m_sel
+                else:
+                    scores = scores + m_sel[:, :, None, :].astype(mx.float32)
+            scores = mx.where(val_c[:, :, None, :], scores, neg_inf)
+            probs = mx.softmax(scores, axis=-1).astype(v_sel.dtype)
+            out_c = mx.matmul(probs, v_sel).transpose(0, 2, 1, 3)
+            outs.append(out_c)
+        return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
+
+
+class MistralSparseMQAAttention(SparseMQAAttention):
     """NoPE Multi-Query Attention with optional DSA top-k sparse selection."""
 
     def __init__(
@@ -206,70 +279,6 @@ class MistralSparseMQAAttention(nn.Module):
             )
         else:
             self.indexer = None
-
-    def _sparse_mqa(
-        self,
-        queries: mx.array,
-        keys: mx.array,
-        values: mx.array,
-        topk_idx: mx.array,
-        mask: Any | None,
-    ) -> mx.array:
-        """Exact top-k sparse MQA attention over selected key/value rows."""
-        batch, _, q_len, _ = queries.shape
-        kv_len = keys.shape[2]
-
-        offset = kv_len - q_len
-        q_pos = mx.arange(offset, kv_len, dtype=mx.int32)[None, :, None]
-        valid = topk_idx <= q_pos
-
-        if q_len == 1:
-            idx_1 = topk_idx[:, 0, :]
-            k_sel = mx.take_along_axis(keys.squeeze(1), idx_1[:, :, None], axis=1)[
-                :, None, :, :
-            ]
-            v_sel = mx.take_along_axis(values.squeeze(1), idx_1[:, :, None], axis=1)[
-                :, None, :, :
-            ]
-            sel_mask = valid[:, None, :, :]
-            return mx.fast.scaled_dot_product_attention(
-                queries, k_sel, v_sel, scale=self.scale, mask=sel_mask
-            )
-
-        outs: list[mx.array] = []
-        k_flat = keys.squeeze(1)
-        v_flat = values.squeeze(1)
-        neg_inf = mx.array(-float("inf"), dtype=mx.float32)
-        b_idx = (
-            mx.arange(batch, dtype=mx.int32)[:, None, None] if batch > 1 else None
-        )
-        for start in range(0, q_len, _SPARSE_MQA_MICRO_CHUNK):
-            end = min(start + _SPARSE_MQA_MICRO_CHUNK, q_len)
-            # q_c: [B, lc, H, D] -> [B, lc, 16, 256] (NAX 16x16 aligned)
-            q_c = queries[:, :, start:end, :].transpose(0, 2, 1, 3)
-            idx_c = topk_idx[:, start:end, :]
-            val_c = valid[:, start:end, :]
-            if b_idx is None:
-                k_sel = k_flat[0][idx_c]
-                v_sel = v_flat[0][idx_c]
-            else:
-                k_sel = k_flat[b_idx, idx_c]
-                v_sel = v_flat[b_idx, idx_c]
-
-            scores = (
-                mx.matmul(q_c, k_sel.swapaxes(-1, -2)).astype(mx.float32) * self.scale
-            )
-            if isinstance(mask, mx.array) and mask.ndim == 4:
-                m_sel = mx.take_along_axis(mask[:, 0, start:end, :], idx_c, axis=-1)
-                if mask.dtype == mx.bool_:
-                    val_c = val_c & m_sel
-                else:
-                    scores = scores + m_sel[:, :, None, :].astype(mx.float32)
-            scores = mx.where(val_c[:, :, None, :], scores, neg_inf)
-            probs = mx.softmax(scores, axis=-1).astype(v_sel.dtype)
-            out_c = mx.matmul(probs, v_sel).transpose(0, 2, 1, 3)
-            outs.append(out_c)
-        return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
 
     def __call__(
         self,

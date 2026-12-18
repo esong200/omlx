@@ -11,9 +11,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import mlx.core as mx
 import mlx.nn as nn
-
 from mlx_lm.models.base import BaseModelArgs, create_attention_mask, create_ssm_mask
 from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
+
+from omlx.patches.mistral_large5.kernels import (
+    clamped_relu2_fast,
+    rms_norm_gated_64,
+    wide_read2_rms_norm,
+    wide_read_rms_norm,
+    wide_write,
+)
+from omlx.patches.mistral_large5.sparse_mqa import (
+    MistralLarge5Indexer,
+    SparseMQAAttention,
+)
 
 try:
     from mlx_lm.layers.recurrent import compute_g, gated_delta_ops, normalize_qk
@@ -21,11 +32,6 @@ try:
 except ImportError:
     from mlx_lm.models.gated_delta import compute_g, gated_delta_ops, normalize_qk
     from mlx_lm.models.switch_layers import SwitchLinear, _gather_sort, _scatter_unsort
-
-try:
-    from mlx_lm.layers.attention import head_sum as _mlx_head_sum
-except ImportError:
-    _mlx_head_sum = None
 
 
 @dataclass
@@ -122,32 +128,10 @@ class ModelArgs(BaseModelArgs):
             self.num_nextn_predict_layers = int(self.mtp.get("n_layers", 0))
 
 
-@partial(mx.compile, shapeless=True)
 def clamped_squared_relu(x: mx.array, limit: float = 16.0) -> mx.array:
     if limit > 0.0:
-        x = limit * mx.tanh(x * (1.0 / limit))
-    x = mx.maximum(x, 0.0)
-    return x * x
-
-
-@partial(mx.compile, shapeless=True)
-def _wide_read_norm(
-    streams: mx.array, read_weight: mx.array, norm_weight: mx.array, eps: float
-) -> mx.array:
-    w = read_weight.astype(streams.dtype)[None, None, :, None]
-    return mx.fast.rms_norm(mx.sum(streams * w, axis=2), norm_weight, eps)
-
-
-@partial(mx.compile, shapeless=True)
-def _wide_write(
-    streams: mx.array,
-    retain_weight: mx.array,
-    write_weight: mx.array,
-    update: mx.array,
-) -> mx.array:
-    r = retain_weight.astype(streams.dtype)[None, None, :, None]
-    w = write_weight.astype(streams.dtype)[None, None, :, None]
-    return streams * r + update[:, :, None, :] * w
+        return clamped_relu2_fast(x, limit)
+    return mx.square(mx.maximum(x, 0.0))
 
 
 @partial(mx.compile, shapeless=True)
@@ -329,10 +313,14 @@ class WideResidualConnection(nn.Module):
         self.retain_weight = mx.ones((num_residuals,), dtype=mx.float32)
 
     def read(self, streams: mx.array, norm: nn.RMSNorm) -> mx.array:
-        return _wide_read_norm(streams, self.read_weight, norm.weight, norm.eps)
+        return wide_read_rms_norm(
+            streams, self.read_weight, norm.weight, norm.eps, folded=True
+        )
 
     def write(self, streams: mx.array, update: mx.array) -> mx.array:
-        return _wide_write(streams, self.retain_weight, self.write_weight, update)
+        return wide_write(
+            streams, update, self.write_weight, self.retain_weight, 0.0, folded=True
+        )
 
 
 class GDPAttention(nn.Module):
@@ -446,71 +434,22 @@ class GDPAttention(nn.Module):
                 cache._mtp_ssm_snaps = None
                 cache[1] = s_out
 
-        y = _gdp_gate_norm(
-            y_tok.reshape(B, T, self.v_inner),
-            self.o_gate(x),
-            self.o_norm,
-            H,
-            Dv,
-            self.rms_norm_eps,
-        )
+        y = y_tok.reshape(B, T, self.v_inner)
+        gate = self.o_gate(x)
+        if Dv == 64:
+            y = rms_norm_gated_64(y, gate, self.o_norm, self.rms_norm_eps)
+        else:
+            y = _gdp_gate_norm(y, gate, self.o_norm, H, Dv, self.rms_norm_eps)
         return self.o_proj(y)
 
 
-class LightningIndexer(nn.Module):
-    def __init__(
-        self,
-        hidden_size: int,
-        n_heads: int,
-        head_dim: int,
-        topk: int,
-        norm_eps: float,
-    ):
-        super().__init__()
-        self.n_heads = n_heads
-        self.head_dim = head_dim
-        self.topk = topk
-        self.weight_scale = (self.head_dim * self.n_heads) ** -0.5
-
-        self.q_input_norm = nn.LayerNorm(hidden_size, eps=norm_eps)
-        self.wq_b = nn.Linear(hidden_size, self.n_heads * self.head_dim, bias=False)
-        self.wk = nn.Linear(hidden_size, self.head_dim, bias=False)
-        self.k_norm = nn.LayerNorm(self.head_dim, eps=norm_eps)
-        self.weights_proj = nn.Linear(hidden_size, self.n_heads, bias=False)
-
-    def __call__(
-        self,
-        x: mx.array,
-        mask: Optional[Any],
-        cache: Optional[Any] = None,
-    ) -> Optional[mx.array]:
-        B, T, _ = x.shape
-        k = self.k_norm(self.wk(x)).reshape(B, 1, T, self.head_dim)
-        if cache is not None:
-            k, _ = cache.update_and_fetch(k, k)
-            cache.values = mx.zeros_like(cache.keys)
-        if k.shape[2] <= self.topk:
-            return None
-
-        q = self.wq_b(self.q_input_norm(x)).reshape(B, T, self.n_heads, self.head_dim)
-        q = q.swapaxes(1, 2)
-        scores = q.astype(mx.float32) @ k.astype(mx.float32).swapaxes(-1, -2)
-        weights = (
-            self.weights_proj(x).astype(mx.float32) * self.weight_scale
-        ).swapaxes(-1, -2)[..., None]
-        if T > 1 and _mlx_head_sum is not None:
-            scores = _mlx_head_sum(scores, weights)
-        else:
-            scores = (mx.maximum(scores, 0) * weights).sum(axis=1, keepdims=True)
-        if isinstance(mask, mx.array):
-            if mask.dtype == mx.bool_:
-                scores = mx.where(mask, scores, -float("inf"))
-            else:
-                scores = scores + mask
-        return mx.argpartition(scores, kth=-self.topk, axis=-1)[..., -self.topk :]
+class LightningIndexer(MistralLarge5Indexer):
+    def _cache_values(self, keys: mx.array) -> mx.array:
+        # Existing text-only SSD caches store full-width dummy values.
+        return mx.zeros_like(keys)
 
 
-class DSAAttention(nn.Module):
+class DSAAttention(SparseMQAAttention):
     def __init__(
         self,
         args: ModelArgs,
@@ -567,30 +506,8 @@ class DSAAttention(nn.Module):
             out = mx.fast.scaled_dot_product_attention(
                 q, k, v, scale=self.scale, mask=mask
             )
-        elif T == 1:
-            idx = topk_indices[:, :, 0, :]
-            k_sel = mx.take_along_axis(k, idx[..., None], axis=2)
-            v_sel = mx.take_along_axis(v, idx[..., None], axis=2)
-            out = mx.fast.scaled_dot_product_attention(
-                q, k_sel, v_sel, scale=self.scale, mask=None
-            )
         else:
-            S = k.shape[2]
-            sel_mask = mx.full((B, 1, T, S), -float("inf"), dtype=q.dtype)
-            sel_mask = mx.put_along_axis(
-                sel_mask,
-                topk_indices,
-                mx.zeros(topk_indices.shape, dtype=q.dtype),
-                axis=-1,
-            )
-            if isinstance(mask, mx.array):
-                if mask.dtype == mx.bool_:
-                    sel_mask = mx.where(mask, sel_mask, -float("inf"))
-                else:
-                    sel_mask = sel_mask + mask.astype(q.dtype)
-            out = mx.fast.scaled_dot_product_attention(
-                q, k, v, scale=self.scale, mask=sel_mask
-            )
+            out = self._sparse_mqa(q, k, v, topk_indices, mask)
 
         out = out.swapaxes(1, 2).reshape(B, T, self.num_heads * self.head_dim)
         return self.o_proj(out)
@@ -752,15 +669,18 @@ class NemoChonkDecoderLayer(nn.Module):
         cache: Optional[Any] = None,
         record_snapshots: bool = False,
     ) -> mx.array:
-        cur = self.attn_conn.read(streams, self.input_layernorm)
-        shortcut = None
         if self.has_moe:
-            shortcut = _wide_read_norm(
+            cur, shortcut = wide_read2_rms_norm(
                 streams,
+                self.attn_conn.read_weight,
+                self.input_layernorm.weight,
                 self.shortcut_read_weight,
                 self.shortcut_pre_norm.weight,
-                self.shortcut_pre_norm.eps,
+                self.input_layernorm.eps,
+                folded=True,
             )
+        else:
+            cur = self.attn_conn.read(streams, self.input_layernorm)
 
         if self.is_linear:
             attn_out = self.linear_attn(
@@ -814,7 +734,7 @@ class NemoChonkModel(nn.Module):
             if self.fa_idx is not None and cache[self.fa_idx] is not None
             else None
         )
-        fa_mask = create_attention_mask(h, fa_cache, return_array=True)
+        fa_mask = create_attention_mask(h, fa_cache)
         ssm_mask = (
             create_ssm_mask(h, cache[self.ssm_idx])
             if self.ssm_idx is not None
@@ -831,8 +751,9 @@ class NemoChonkModel(nn.Module):
                 streams, mask=mask, cache=c, record_snapshots=record_snapshots
             )
 
-        hw = self.head_read_weight.astype(streams.dtype)[None, None, :, None]
-        return self.norm(mx.sum(streams * hw, axis=2))
+        return wide_read_rms_norm(
+            streams, self.head_read_weight, self.norm.weight, self.norm.eps, folded=True
+        )
 
 
 def _reorder_gdp_updates(w: mx.array, n_heads: int, n_householder: int) -> mx.array:

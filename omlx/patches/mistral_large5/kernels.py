@@ -18,7 +18,7 @@ _WIDE_READ_RMS_SOURCE = """
     float factors[8];
     for (uint s = 0; s < S; ++s) {
         float rl = read_logit[s];
-        factors[s] = float(T_IO(1.0f / (1.0f + exp(-rl))));
+        factors[s] = float(T_IO(FOLDED ? rl : 1.0f / (1.0f + exp(-rl))));
     }
 
     const uint base = row * S * D;
@@ -74,8 +74,8 @@ _WIDE_READ2_RMS_SOURCE = """
     float f1[8];
     float f2[8];
     for (uint s = 0; s < S; ++s) {
-        f1[s] = float(T_IO(1.0f / (1.0f + exp(-read_logit1[s]))));
-        f2[s] = float(T_IO(1.0f / (1.0f + exp(-read_logit2[s]))));
+        f1[s] = float(T_IO(FOLDED ? read_logit1[s] : 1.0f / (1.0f + exp(-read_logit1[s]))));
+        f2[s] = float(T_IO(FOLDED ? read_logit2[s] : 1.0f / (1.0f + exp(-read_logit2[s]))));
     }
 
     const uint base = row * S * D;
@@ -145,8 +145,8 @@ _WIDE_WRITE_SOURCE = """
     const float mf = max_forget[0];
     const uint base = row * S * D + col;
     for (uint s = 0; s < S; ++s) {
-        float w = 2.0f / (1.0f + exp(-write_logit[s]));
-        float ret = 1.0f - mf / (1.0f + exp(retention_logit[s]));
+        float w = FOLDED ? write_logit[s] : 2.0f / (1.0f + exp(-write_logit[s]));
+        float ret = FOLDED ? retention_logit[s] : 1.0f - mf / (1.0f + exp(retention_logit[s]));
         float x = float(streams[base + s * D]);
         out[base + s * D] = T_IO(fma(u, w, x * ret));
     }
@@ -209,14 +209,21 @@ def _get_kernel(name: str, inputs: list[str], outputs: list[str], source: str) -
 
 
 def wide_read_rms_norm(
-    streams: mx.array, read_logit: mx.array, weight: mx.array, eps: float
+    streams: mx.array,
+    read_logit: mx.array,
+    weight: mx.array,
+    eps: float,
+    *,
+    folded: bool = False,
 ) -> mx.array:
     """Fused wide-residual stream readout + RMSNorm."""
     orig_shape = streams.shape
     num_rows = orig_shape[0] * orig_shape[1]
     num_streams, hidden = orig_shape[2], orig_shape[3]
     if not mx.metal.is_available() or num_streams > 8 or num_rows == 0:
-        factors = mx.sigmoid(read_logit.astype(mx.float32)).astype(streams.dtype)
+        # The text-only checkpoint already stores the final residual coefficients.
+        factors = read_logit if folded else mx.sigmoid(read_logit.astype(mx.float32))
+        factors = factors.astype(streams.dtype)
         mix = mx.sum(
             streams.astype(mx.float32) * factors.astype(mx.float32)[None, None, :, None],
             axis=-2,
@@ -237,7 +244,7 @@ def wide_read_rms_norm(
             mx.contiguous(weight),
             mx.array([eps], dtype=mx.float32),
         ],
-        template=[("T_IO", streams.dtype)],
+        template=[("T_IO", streams.dtype), ("FOLDED", folded)],
         grid=(256, num_rows, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[(num_rows, hidden)],
@@ -253,6 +260,8 @@ def wide_read2_rms_norm(
     read_logit2: mx.array,
     weight2: mx.array,
     eps: float,
+    *,
+    folded: bool = False,
 ) -> tuple[mx.array, mx.array]:
     """Fused dual wide-residual readout + RMSNorm (mixer + MoE shortcut in one pass)."""
     orig_shape = streams.shape
@@ -260,8 +269,8 @@ def wide_read2_rms_norm(
     num_streams, hidden = orig_shape[2], orig_shape[3]
     if not mx.metal.is_available() or num_streams > 8 or num_rows == 0:
         return (
-            wide_read_rms_norm(streams, read_logit1, weight1, eps),
-            wide_read_rms_norm(streams, read_logit2, weight2, eps),
+            wide_read_rms_norm(streams, read_logit1, weight1, eps, folded=folded),
+            wide_read_rms_norm(streams, read_logit2, weight2, eps, folded=folded),
         )
 
     kernel = _get_kernel(
@@ -280,7 +289,7 @@ def wide_read2_rms_norm(
             mx.contiguous(weight2),
             mx.array([eps], dtype=mx.float32),
         ],
-        template=[("T_IO", streams.dtype)],
+        template=[("T_IO", streams.dtype), ("FOLDED", folded)],
         grid=(256, num_rows, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[(num_rows, hidden), (num_rows, hidden)],
@@ -296,14 +305,19 @@ def wide_write(
     write_logit: mx.array,
     retention_logit: mx.array,
     max_forget: float,
+    *,
+    folded: bool = False,
 ) -> mx.array:
     """Fused retention-discounted wide-residual stream write."""
     orig_shape = streams.shape
     num_rows = orig_shape[0] * orig_shape[1]
     num_streams, hidden = orig_shape[2], orig_shape[3]
     if not mx.metal.is_available() or num_rows == 0:
-        write_w = 2.0 * mx.sigmoid(write_logit.astype(mx.float32))
-        retention = 1.0 - max_forget * mx.sigmoid(-retention_logit.astype(mx.float32))
+        write_w = write_logit.astype(mx.float32)
+        retention = retention_logit.astype(mx.float32)
+        if not folded:
+            write_w = 2.0 * mx.sigmoid(write_w)
+            retention = 1.0 - max_forget * mx.sigmoid(-retention)
         out = (
             streams.astype(mx.float32) * retention[None, None, :, None]
             + update.astype(mx.float32)[:, :, None, :] * write_w[None, None, :, None]
@@ -328,7 +342,7 @@ def wide_write(
             mx.contiguous(retention_logit.astype(mx.float32)),
             mx.array([max_forget], dtype=mx.float32),
         ],
-        template=[("T_IO", streams.dtype)],
+        template=[("T_IO", streams.dtype), ("FOLDED", folded)],
         grid=(grid_x, num_rows, 1),
         threadgroup=(tg_x, 1, 1),
         output_shapes=[(num_rows, num_streams, hidden)],

@@ -100,7 +100,7 @@ def _register_mtp_classes(mod: Any) -> None:
 
             layer_cache = mtp_cache[0] if mtp_cache else None
             fa_cache = layer_cache[0] if layer_cache is not None else None
-            mask = create_attention_mask(x, fa_cache, return_array=True)
+            mask = create_attention_mask(x, fa_cache)
             x = self.layer(x, mask=mask, cache=layer_cache)
             return self.out_norm(x)
 
